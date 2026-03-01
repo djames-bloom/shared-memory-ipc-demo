@@ -2,41 +2,39 @@ package main
 
 import (
 	"fmt"
-	"os"
+	"sync/atomic"
 	"syscall"
-)
+	"time"
 
-const (
-	filePath = "/tmp/ipc_shm.sock"
-	size     = 1024
+	"shm/shared"
 )
 
 func main() {
-	f, err := os.OpenFile(filePath, os.O_CREATE|os.O_RDWR, 0666)
-	if err != nil {
-		panic(err)
-	}
-	defer f.Close()
-
-	if err := f.Truncate(size); err != nil {
-		panic(err)
-	}
-
-	data, err := syscall.Mmap(
-		int(f.Fd()),
-		0,
-		size,
-		syscall.PROT_READ|syscall.PROT_WRITE,
-		syscall.MAP_SHARED,
-	)
-	if err != nil {
-		panic(err)
-	}
+	data, header, buffer := shared.OpenShared(true)
 	defer syscall.Munmap(data)
 
-	message := "hello from shared memory"
-	copy(data, message)
+	mask := uint64((len(buffer) / shared.MessageSize) - 1)
+	msg := make([]byte, shared.MessageSize)
+	copy(msg, "hello from shared memory")
 
-	fmt.Println("buffer pushed to shared memory")
+	start := time.Now()
+	count := 0
+
+	for time.Since(start) < 5*time.Second {
+		write := atomic.LoadUint64(&header.Write)
+		read := atomic.LoadUint64(&header.Read)
+
+		if write-read > mask {
+			continue // break out due to full buffer
+		}
+
+		slot := (write & mask) * shared.MessageSize
+		copy(buffer[slot:slot+shared.MessageSize], msg)
+
+		atomic.StoreUint64(&header.Write, write+1)
+		count++
+	}
+
+	fmt.Println("messages spooled:", count)
 	fmt.Scanln()
 }
